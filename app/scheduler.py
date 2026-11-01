@@ -6,6 +6,10 @@ from app.config import settings
 
 logger = logging.getLogger(__name__)
 
+FAILURE_ALERT_THRESHOLD = 3  # fallos consecutivos antes de avisar
+HISTORY_KEEPALIVE = timedelta(days=7)  # fila de histórico aunque el precio no cambie
+MIN_POINTS_FOR_LOW = 3  # con menos puntos "mínimo histórico" no significa nada
+
 KNOWN_DOMAINS = {
     "amazon.es", "amazon.com", "mediamarkt.es",
     "pccomponentes.com", "elcorteingles.es", "ebay.es", "ebay.com",
@@ -62,10 +66,20 @@ async def _scrape_product(product_id: int, url: str) -> None:
     if not scrape_result:
         logger.error(f"Could not get price for {url}")
         async with SessionLocal() as db:
-            if await db.get(Product, product_id):  # puede haberse borrado mientras tanto
+            product = await db.get(Product, product_id)  # puede haberse borrado mientras tanto
+            if product:
                 reason = last_error or "No se pudo extraer el precio de la página"
                 db.add(PriceCheckFailure(product_id=product_id, reason=reason[:300]))
                 await db.commit()
+                streak = await _failure_streak(db, product_id)
+                if streak == FAILURE_ALERT_THRESHOLD:  # == para avisar una sola vez por racha
+                    user = await db.get(User, product.user_id)
+                    if user and user.telegram_chat_id:
+                        send_telegram_message(
+                            user.telegram_chat_id,
+                            f"⚠️ No consigo leer el precio de «{product.name}» "
+                            f"({streak} intentos seguidos fallidos).\n🔗 {product.url}",
+                        )
         return
 
     async with SessionLocal() as db:
@@ -76,7 +90,18 @@ async def _scrape_product(product_id: int, url: str) -> None:
         old_price = float(product.current_price) if product.current_price else None
         new_price = scrape_result.price
 
-        db.add(PriceHistory(product_id=product.id, price=new_price))
+        prior = (await db.execute(
+            select(PriceHistory.price, PriceHistory.recorded_at)
+            .where(PriceHistory.product_id == product.id)
+            .order_by(PriceHistory.recorded_at.desc())
+        )).all()
+        historic_low = (
+            old_price is not None
+            and len(prior) >= MIN_POINTS_FOR_LOW
+            and new_price < min(float(p) for p, _ in prior)
+        )
+        if not _is_redundant(prior, new_price):
+            db.add(PriceHistory(product_id=product.id, price=new_price))
 
         product.current_price = new_price
         product.last_checked_at = datetime.now(timezone.utc)
@@ -88,17 +113,43 @@ async def _scrape_product(product_id: int, url: str) -> None:
         await db.commit()
 
         # Send notification if applicable
-        if old_price and should_notify(
+        if should_notify(
             old=old_price,
             new=new_price,
             notify_on_drop=product.notify_on_drop,
             target_price=float(product.target_price) if product.target_price else None,
             target_pct=float(product.target_percentage) if product.target_percentage else None,
+            historic_low=historic_low,
         ):
             user = await db.get(User, product.user_id)
             if user and user.telegram_chat_id:
-                msg = format_notification(product.name, old_price, new_price, product.url)
+                msg = format_notification(
+                    product.name, old_price, new_price, product.url,
+                    currency=product.currency, historic_low=historic_low,
+                )
                 send_telegram_message(user.telegram_chat_id, msg)
+
+
+def _is_redundant(prior: list, new_price: float) -> bool:
+    """Mismo precio que la última fila y reciente: no hace falta otra fila (prior: más nueva primero)."""
+    if not prior:
+        return False
+    last_price, last_at = prior[0]
+    if last_at.tzinfo is None:
+        last_at = last_at.replace(tzinfo=timezone.utc)
+    return float(last_price) == new_price and datetime.now(timezone.utc) - last_at < HISTORY_KEEPALIVE
+
+
+async def _failure_streak(db, product_id: int) -> int:
+    """Fallos registrados desde el último chequeo con éxito (last_checked_at)."""
+    from sqlalchemy import select, func
+    from app.models import Product, PriceCheckFailure
+
+    product = await db.get(Product, product_id)
+    q = select(func.count()).select_from(PriceCheckFailure).where(PriceCheckFailure.product_id == product_id)
+    if product.last_checked_at:
+        q = q.where(PriceCheckFailure.recorded_at > product.last_checked_at)
+    return (await db.execute(q)).scalar_one()
 
 
 def create_scheduler() -> BackgroundScheduler:
