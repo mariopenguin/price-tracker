@@ -1,49 +1,76 @@
-import re
-import requests
 from typing import Optional
-from app.scrapers.base import ScrapeResult
 
-HEADERS = {
-    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/124.0 Safari/537.36",
-    "Accept-Language": "es-ES,es;q=0.9",
-}
+from app.scrapers.base import (
+    ProductUnavailable, ScrapeResult, default_currency, detect_currency,
+    parse_price, scrape_with_fallback,
+)
+
+# Zonas con el precio del producto, de más a menos fiable. Nunca se busca en toda la página:
+# los carruseles de recomendados y patrocinados llevan precios de otros productos.
+PRICE_AREAS = [
+    "#corePriceDisplay_desktop_feature_div .priceToPay",
+    "#corePrice_feature_div",
+    "#corePriceDisplay_desktop_feature_div",
+    "#corePriceDisplay_mobile_feature_div",
+    "#apex_desktop",
+    "#price_inside_buybox",
+    "#priceblock_dealprice",
+    "#priceblock_ourprice",
+    "#desktop_buybox",
+    "#buybox",
+    "#centerCol",
+]
 
 
-def _parse_price(text: str) -> float:
-    clean = re.sub(r"[^\d,\.]", "", text.strip())
-    if "," in clean and "." in clean:
-        clean = clean.replace(".", "").replace(",", ".")
-    elif "," in clean:
-        clean = clean.replace(",", ".")
-    return float(clean)
+def _is_other_price(el) -> bool:
+    """Precio tachado, precio por unidad (€/kg) o de un carrusel."""
+    return bool(el.find_parent(class_=["a-text-price", "a-carousel", "pricePerUnit"]))
 
 
-def scrape(url: str) -> Optional[ScrapeResult]:
-    try:
-        resp = requests.get(url, headers=HEADERS, timeout=15)
-        if resp.status_code != 200:
-            return None
-        from bs4 import BeautifulSoup
-        soup = BeautifulSoup(resp.text, "html.parser")
+def _price_text(area) -> Optional[str]:
+    if area.get("id", "").startswith("price"):  # diseños antiguos: el precio es el propio elemento
+        return area.get_text(strip=True)
+    for el in area.select(".a-offscreen"):
+        text = el.get_text(strip=True)
+        if text and not _is_other_price(el):
+            return text
+    for whole in area.select(".a-price-whole"):
+        if _is_other_price(whole):
+            continue
+        parent = whole.parent
+        frac = parent.select_one(".a-price-fraction")
+        symbol = parent.select_one(".a-price-symbol")
+        digits = "".join(c for c in whole.get_text() if c.isdigit())
+        if digits:
+            return f"{digits},{frac.get_text(strip=True) if frac else '00'} {symbol.get_text(strip=True) if symbol else ''}"
+    return None
 
-        title_el = soup.find(id="productTitle")
-        name = title_el.get_text(strip=True) if title_el else "Producto Amazon"
 
-        offscreen = soup.select_one(".a-offscreen")
-        if offscreen:
-            price = _parse_price(offscreen.get_text(strip=True))
-        else:
-            whole = soup.select_one(".a-price-whole")
-            frac = soup.select_one(".a-price-fraction")
-            if whole and frac:
-                price = _parse_price(
-                    f"{whole.get_text(strip=True).replace('.', '')},{frac.get_text(strip=True)}"
-                )
-            else:
-                return None
+def parse(soup, url: str) -> Optional[ScrapeResult]:
+    availability = soup.find(id="availability")
+    status = availability.get_text(" ", strip=True).lower() if availability else ""
+    if soup.select_one("#outOfStock") or status.startswith(("no disponible", "currently unavailable")):
+        raise ProductUnavailable("El producto no está disponible en Amazon ahora mismo")
 
+    for selector in PRICE_AREAS:
+        area = soup.select_one(selector)
+        text = _price_text(area) if area else None
+        if not text:
+            continue
+        try:
+            price = parse_price(text)
+        except ValueError:
+            continue
+        title = soup.find(id="productTitle")
         img = soup.find(id="landingImage")
-        image_url = img.get("src") if img else None
-        return ScrapeResult(price=price, currency="EUR", name=name, image_url=image_url)
-    except Exception:
-        return None
+        return ScrapeResult(
+            price=price,
+            currency=detect_currency(text, default_currency(url)),
+            name=title.get_text(strip=True) if title else "Producto Amazon",
+            image_url=img.get("src") if img else None,
+        )
+    return None
+
+
+def scrape(url: str) -> ScrapeResult:
+    return scrape_with_fallback(url, parse)

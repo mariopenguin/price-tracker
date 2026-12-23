@@ -3,9 +3,12 @@
 {% block content %}
 <div class="page-header">
   <h1>Panel de administración</h1>
-  <form method="post" action="/admin/invite">
-    <button type="submit" class="btn">+ Generar código de invitación</button>
-  </form>
+  <div class="header-actions">
+    <a href="/admin/backup" class="btn btn-secondary">⬇ Descargar copia de seguridad</a>
+    <form method="post" action="/admin/invite">
+      <button type="submit" class="btn">+ Generar código de invitación</button>
+    </form>
+  </div>
 </div>
 
 <div class="admin-grid">

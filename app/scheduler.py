@@ -1,7 +1,9 @@
 import asyncio
 import logging
+import threading
 from datetime import datetime, timedelta, timezone
 from apscheduler.schedulers.background import BackgroundScheduler
+from app.backup import daily_backup
 from app.config import settings
 
 logger = logging.getLogger(__name__)
@@ -14,6 +16,28 @@ KNOWN_DOMAINS = {
     "amazon.es", "amazon.com", "mediamarkt.es",
     "pccomponentes.com", "elcorteingles.es", "ebay.es", "ebay.com",
 }
+
+
+# Productos que se están comprobando ahora mismo, venga la orden del planificador, la web o el bot
+_checking: set[int] = set()
+_checking_lock = threading.Lock()
+
+
+def _claim(product_id: int) -> bool:
+    with _checking_lock:
+        if product_id in _checking:
+            return False
+        _checking.add(product_id)
+        return True
+
+
+def _release(product_id: int) -> None:
+    with _checking_lock:
+        _checking.discard(product_id)
+
+
+def is_checking(product_id: int) -> bool:
+    return product_id in _checking
 
 
 def check_all_products() -> None:
@@ -37,15 +61,48 @@ async def _check_all_products_async() -> None:
 
     for product in standard + generic:
         try:
-            await _scrape_product(product.id, product.url)
+            await check_product(product.id, product.url)
         except Exception as e:
             logger.error(f"Unexpected error processing product {product.id}: {e}")
+
+
+async def check_product(product_id: int, url: str) -> bool:
+    """Comprueba un producto. False si ya había otra comprobación suya en marcha."""
+    if not _claim(product_id):
+        return False
+    try:
+        await _scrape_product(product_id, url)
+    finally:
+        _release(product_id)
+    return True
+
+
+_background: set[asyncio.Task] = set()  # asyncio no guarda referencia a las tareas sueltas
+
+
+def start_check(product_id: int, url: str) -> None:
+    """Lanza la comprobación sin esperar a que termine (con el navegador puede pasar del minuto)."""
+    if not _claim(product_id):
+        return
+
+    async def run():
+        try:
+            await _scrape_product(product_id, url)
+        except Exception as e:
+            logger.error(f"Unexpected error processing product {product_id}: {e}")
+        finally:
+            _release(product_id)
+
+    task = asyncio.get_running_loop().create_task(run())
+    _background.add(task)
+    task.add_done_callback(_background.discard)
 
 
 async def _scrape_product(product_id: int, url: str) -> None:
     from app.database import SessionLocal
     from app.models import Product, PriceHistory, PriceCheckFailure
     from app.scrapers import scraper_for
+    from app.scrapers.base import ScrapeError
     from app.notifier import should_notify, format_notification, send_telegram_message
     from app.models import User
     from sqlalchemy import select
@@ -59,12 +116,15 @@ async def _scrape_product(product_id: int, url: str) -> None:
             scrape_result = await loop.run_in_executor(None, scrape_fn, url)
             if scrape_result:
                 break
+        except ScrapeError as e:  # ya incluye el segundo intento con el navegador
+            last_error = str(e)
+            break
         except Exception as e:
             last_error = str(e)
             logger.warning(f"Attempt {attempt + 1} failed for {url}: {e}")
 
     if not scrape_result:
-        logger.error(f"Could not get price for {url}")
+        logger.error(f"Could not get price for {url}: {last_error}")
         async with SessionLocal() as db:
             product = await db.get(Product, product_id)  # puede haberse borrado mientras tanto
             if product:
@@ -78,7 +138,7 @@ async def _scrape_product(product_id: int, url: str) -> None:
                         send_telegram_message(
                             user.telegram_chat_id,
                             f"⚠️ No consigo leer el precio de «{product.name}» "
-                            f"({streak} intentos seguidos fallidos).\n🔗 {product.url}",
+                            f"({streak} intentos seguidos fallidos).\nMotivo: {reason}\n🔗 {product.url}",
                         )
         return
 
@@ -89,6 +149,8 @@ async def _scrape_product(product_id: int, url: str) -> None:
 
         old_price = float(product.current_price) if product.current_price else None
         new_price = scrape_result.price
+        # Importes en monedas distintas no se pueden comparar: esa vez no se avisa de bajada
+        currency_changed = old_price is not None and product.currency != scrape_result.currency
 
         prior = (await db.execute(
             select(PriceHistory.price, PriceHistory.recorded_at)
@@ -104,6 +166,7 @@ async def _scrape_product(product_id: int, url: str) -> None:
             db.add(PriceHistory(product_id=product.id, price=new_price))
 
         product.current_price = new_price
+        product.currency = scrape_result.currency
         product.last_checked_at = datetime.now(timezone.utc)
         if scrape_result.name and product.name in ("Producto", "Producto Amazon"):
             product.name = scrape_result.name
@@ -113,7 +176,7 @@ async def _scrape_product(product_id: int, url: str) -> None:
         await db.commit()
 
         # Send notification if applicable
-        if should_notify(
+        if not currency_changed and should_notify(
             old=old_price,
             new=new_price,
             notify_on_drop=product.notify_on_drop,
@@ -163,5 +226,14 @@ def create_scheduler() -> BackgroundScheduler:
         # Sin esto el primer chequeo tarda un intervalo entero en llegar tras cada arranque
         # (la Pi se apaga a menudo y los precios quedaban días sin refrescar).
         next_run_time=datetime.now(timezone.utc) + timedelta(seconds=60),
+    )
+    # Cada 6 h y no a una hora fija porque la Pi se apaga a menudo; solo se crea una copia al día
+    scheduler.add_job(
+        daily_backup,
+        "interval",
+        hours=6,
+        id="backup",
+        replace_existing=True,
+        next_run_time=datetime.now(timezone.utc) + timedelta(seconds=30),
     )
     return scheduler

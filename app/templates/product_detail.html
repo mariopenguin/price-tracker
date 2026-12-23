@@ -8,10 +8,17 @@
   <h1 style="font-size:1.1rem;font-weight:500;color:var(--muted)">
     <a href="/">Dashboard</a> / <span style="color:var(--text)">Detalle</span>
   </h1>
-  <form method="post" action="/product/{{ product.id }}/delete"
-        onsubmit="return confirm('¿Eliminar este producto y todo su histórico?')">
-    <button type="submit" class="btn btn-danger btn-sm">✕ Eliminar</button>
-  </form>
+  <div class="header-actions">
+    <form method="post" action="/product/{{ product.id }}/check">
+      <button type="submit" class="btn btn-sm" {% if checking %}disabled{% endif %}>
+        {{ "⏳ Comprobando…" if checking else "↻ Comprobar ahora" }}
+      </button>
+    </form>
+    <form method="post" action="/product/{{ product.id }}/delete"
+          onsubmit="return confirm('¿Eliminar este producto y todo su histórico?')">
+      <button type="submit" class="btn btn-danger btn-sm">✕ Eliminar</button>
+    </form>
+  </div>
 </div>
 
 <div class="detail-layout">
@@ -29,14 +36,20 @@
         <h1>{{ product.name }}</h1>
         <div class="price-big">
           {% if product.current_price %}
-            {{ "%.2f"|format(product.current_price|float) }} €
+            {{ product.current_price | price(product.currency) }}
           {% else %}
             <span class="muted" style="font-size:1rem">Sin datos aún</span>
           {% endif %}
         </div>
         <p class="url"><a href="{{ product.url }}" target="_blank" rel="noopener">Ver en tienda ↗</a></p>
+        {% if lowest %}
+        <p class="last-checked">Mínimo histórico: {{ lowest.price | price(product.currency) }} ({{ lowest.recorded_at.strftime("%d/%m/%Y") }})</p>
+        {% endif %}
         {% if product.last_checked_at %}
         <p class="last-checked">Última comprobación: {{ product.last_checked_at.strftime("%d/%m/%Y %H:%M") }}</p>
+        {% endif %}
+        {% if failure %}
+        <p class="card-failing">⚠️ {{ failure.count }} {{ "intento fallido" if failure.count == 1 else "intentos seguidos fallidos" }}: {{ failure.reason }}</p>
         {% endif %}
       </div>
     </div>
@@ -70,7 +83,7 @@
               {% if e.error %}
               <td>⚠️ No se pudo actualizar <span class="fail-reason">({{ e.error }})</span></td>
               {% else %}
-              <td>{{ "%.2f"|format(e.price) }} €</td>
+              <td>{{ e.price | price(product.currency) }}</td>
               {% endif %}
             </tr>
             {% endfor %}
@@ -102,7 +115,7 @@
           </label>
         </div>
 
-        <label>Precio objetivo (€)
+        <label>Precio objetivo ({{ product.currency | currency_symbol }})
           <input type="number" name="target_price" step="0.01" min="0"
                  value="{{ "%.2f"|format(product.target_price|float) if product.target_price else "" }}"
                  placeholder="Ej: 49.99">
@@ -129,13 +142,14 @@
 (function () {
   const labels = {{ chart_labels | tojson }};
   const prices = {{ chart_prices | tojson }};
+  const symbol = {{ product.currency | currency_symbol | tojson }};
   const ctx = document.getElementById('priceChart').getContext('2d');
   new Chart(ctx, {
     type: 'line',
     data: {
       labels: labels,
       datasets: [{
-        label: 'Precio (€)',
+        label: `Precio (${symbol})`,
         data: prices,
         borderColor: '#7c6af7',
         backgroundColor: 'rgba(124,106,247,0.08)',
@@ -152,7 +166,7 @@
         legend: { display: false },
         tooltip: {
           callbacks: {
-            label: ctx => ctx.parsed.y.toFixed(2) + ' €'
+            label: ctx => ctx.parsed.y.toFixed(2) + ' ' + symbol
           }
         }
       },
@@ -164,7 +178,7 @@
         y: {
           ticks: {
             color: '#7b8099',
-            callback: v => v.toFixed(2) + ' €'
+            callback: v => v.toFixed(2) + ' ' + symbol
           },
           grid: { color: '#2e3148' }
         }
@@ -174,4 +188,5 @@
 })();
 </script>
 {% endif %}
+{% if checking %}{% include "_reload_when_checked.html" %}{% endif %}
 {% endblock %}
