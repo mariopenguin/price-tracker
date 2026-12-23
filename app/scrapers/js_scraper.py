@@ -1,11 +1,16 @@
 import os
 import signal
 import logging
-import re
 import threading
 from typing import Optional
 
-from app.scrapers.base import ScrapeResult
+from bs4 import BeautifulSoup
+
+from app.scrapers import extract
+from app.scrapers.base import (
+    NO_PRICE, Parser, ScrapeError, ScrapeResult, check_not_blocked,
+    default_currency, detect_currency, parse_machine_price, parse_price,
+)
 
 _browser_lock = threading.Lock()
 logger = logging.getLogger(__name__)
@@ -84,21 +89,10 @@ def _find(paths: list) -> Optional[str]:
     return None
 
 
-def _parse_price(text: str) -> float:
-    clean = re.sub(r"[^\d,\.]", "", text.strip())
-    if "," in clean and "." in clean:
-        clean = clean.replace(".", "").replace(",", ".")
-    elif "," in clean:
-        clean = clean.replace(",", ".")
-    return float(clean)
-
-
-def scrape(url: str) -> Optional[ScrapeResult]:
+def scrape(url: str, parse: Parser = extract.generic, loose: bool = True) -> ScrapeResult:
+    """Abre la página en Chromium y la lee con `parse`; con `loose`, también con PRICE_SELECTORS."""
     if not _SELENIUM_AVAILABLE:
-        return None
-
-    from bs4 import BeautifulSoup
-    from app.scrapers.generic import _extract
+        raise ScrapeError("el navegador no está instalado")
 
     options = Options()
     for arg in BROWSER_ARGS:
@@ -137,6 +131,11 @@ def scrape(url: str) -> Optional[ScrapeResult]:
 
             driver.get(url)
 
+            # Muchas páginas ya traen el precio al cargar: así se evita la espera de abajo
+            result = parse(BeautifulSoup(driver.page_source, "html.parser"), url)
+            if result:
+                return result
+
             # Esperar hasta que aparezca un elemento de precio (máx 25s)
             # Si no aparece ninguno, continuar igualmente con lo que haya
             try:
@@ -150,44 +149,51 @@ def scrape(url: str) -> Optional[ScrapeResult]:
             except Exception:
                 logger.warning("js_scraper: timeout esperando precio, intentando extraer igualmente")
 
-            # Estrategia 1: extracción genérica sobre el HTML renderizado
+            # Estrategia 1: el mismo lector que la petición simple, sobre el HTML renderizado
             soup = BeautifulSoup(driver.page_source, "html.parser")
-            result = _extract(soup)
+            check_not_blocked(soup)
+            result = parse(soup, url)
             if result:
                 return result
+            if not loose:
+                raise ScrapeError(NO_PRICE)
 
             # Estrategia 2: selectores CSS en el DOM en vivo
             price: Optional[float] = None
+            currency = default_currency(url)
             for selector in PRICE_SELECTORS:
                 els = driver.find_elements("css selector", selector)
                 if not els:
                     continue
-                raw = els[0].get_attribute("content") or els[0].text
+                content, text = els[0].get_attribute("content"), els[0].text
                 try:
-                    price = _parse_price(raw)
+                    price = parse_machine_price(content) if content else parse_price(text)
+                    currency = detect_currency(text, currency)
                     break
-                except Exception:
+                except ValueError:
                     continue
 
             if price is None:
-                logger.warning(f"js_scraper: precio no encontrado en {url}")
-                return None
+                raise ScrapeError(NO_PRICE)
 
             name = "Producto"
             for selector in NAME_SELECTORS:
                 els = driver.find_elements("css selector", selector)
                 if els:
-                    name = els[0].text.strip()
+                    name = els[0].text.strip() or name
                     break
 
             og_image = driver.find_elements("css selector", "meta[property='og:image']")
             image_url = og_image[0].get_attribute("content") if og_image else None
 
-            return ScrapeResult(price=price, currency="EUR", name=name, image_url=image_url)
+            return ScrapeResult(price=price, currency=currency, name=name, image_url=image_url)
 
+        except ScrapeError as e:
+            logger.warning(f"js_scraper: {e} en {url}")
+            raise
         except Exception as e:
             logger.error(f"js_scraper falló para {url}: {e}")
-            return None
+            raise ScrapeError(f"fallo al abrir la página ({type(e).__name__})")
         finally:
             if driver:
                 try:

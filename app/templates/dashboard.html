@@ -9,10 +9,20 @@
 {% if not products_data %}
   <p class="empty">No tienes productos trackeados. <a href="/product/add">Añade uno</a>.</p>
 {% else %}
+{% if failing %}
+<div class="failing-banner">
+  <strong>⚠️ {{ failing | length }} {{ "producto no se está actualizando" if failing | length == 1 else "productos no se están actualizando" }}</strong>
+  <ul>
+    {% for item in failing %}
+    <li><a href="/product/{{ item.product.id }}">{{ item.product.name }}</a>: {{ item.failure.reason }}</li>
+    {% endfor %}
+  </ul>
+</div>
+{% endif %}
 <div class="product-grid">
   {% for item in products_data %}
   {% set p = item.product %}
-  <div class="product-card">
+  <div class="product-card{% if item.failure %} failing{% endif %}">
     {% if p.image_url %}
     <img src="{{ p.image_url }}" alt="{{ p.name }}" class="product-thumb">
     {% else %}
@@ -22,7 +32,7 @@
       <a href="/product/{{ p.id }}"><h2>{{ p.name }}</h2></a>
       <p class="price">
         {% if p.current_price %}
-          {{ "%.2f"|format(p.current_price|float) }} €
+          {{ p.current_price | price(p.currency) }}
           {% if item.change is not none %}
             {% if item.change < 0 %}
               <span class="badge down">▼ {{ "%.1f"|format(item.change|abs) }}%</span>
@@ -34,14 +44,33 @@
           <span class="muted">Sin datos aún</span>
         {% endif %}
       </p>
+      {% if item.lowest %}
+      <p class="card-meta">
+        {% if item.at_lowest %}<span class="at-lowest">🏆 En su mínimo histórico</span>
+        {% else %}Mínimo: {{ item.lowest | price(p.currency) }}{% endif %}
+      </p>
+      {% endif %}
+      <p class="card-meta">
+        {% if item.checking %}⏳ Comprobando…
+        {% elif item.failure %}<span class="card-failing">⚠️ {{ item.failure.count }} {{ "fallo" if item.failure.count == 1 else "fallos seguidos" }}</span> · {% if p.last_checked_at %}última lectura {{ p.last_checked_at | time_ago }}{% else %}aún sin leer{% endif %}
+        {% else %}Comprobado {{ p.last_checked_at | time_ago }}{% endif %}
+      </p>
       <p class="url"><a href="{{ p.url }}" target="_blank" rel="noopener">Ver en tienda ↗</a></p>
     </div>
-    <form method="post" action="/product/{{ p.id }}/delete"
-          onsubmit="return confirm('¿Eliminar este producto y todo su histórico?')">
-      <button type="submit" class="btn-danger-sm" title="Eliminar">✕</button>
-    </form>
+    <div class="card-actions">
+      <form method="post" action="/product/{{ p.id }}/delete"
+            onsubmit="return confirm('¿Eliminar este producto y todo su histórico?')">
+        <button type="submit" class="btn-danger-sm" title="Eliminar" aria-label="Eliminar">✕</button>
+      </form>
+      <form method="post" action="/product/{{ p.id }}/check">
+        <input type="hidden" name="back" value="list">
+        <button type="submit" class="btn-danger-sm btn-check" title="Comprobar ahora" aria-label="Comprobar ahora"
+                {% if item.checking %}disabled{% endif %}>↻</button>
+      </form>
+    </div>
   </div>
   {% endfor %}
 </div>
 {% endif %}
+{% if checking_ids %}{% include "_reload_when_checked.html" %}{% endif %}
 {% endblock %}

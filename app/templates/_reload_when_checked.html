@@ -1,0 +1,16 @@
+<script>
+// Recarga la página cuando termina alguna de las comprobaciones que muestra
+(function poll() {
+  const shown = {{ checking_ids | tojson }};
+  setTimeout(async () => {
+    try {
+      const r = await fetch('/checking');
+      if (r.ok) {
+        const { ids } = await r.json();
+        if (shown.some(id => !ids.includes(id))) return location.reload();
+      }
+    } catch (e) { /* sin conexión: se reintenta */ }
+    poll();
+  }, 3000);
+})();
+</script>

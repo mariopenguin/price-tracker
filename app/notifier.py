@@ -2,11 +2,9 @@ import logging
 from typing import Optional
 import requests as req
 from app.config import settings
+from app.formatting import fmt_price
 
 logger = logging.getLogger(__name__)
-
-
-_SYMBOLS = {"EUR": "€", "USD": "$", "GBP": "£"}
 
 
 def should_notify(
@@ -33,11 +31,6 @@ def should_notify(
     return False
 
 
-def _fmt(price: float, currency: str) -> str:
-    num = f"{price:,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
-    return f"{num} {_SYMBOLS.get(currency, currency)}"
-
-
 def format_notification(
     name: str,
     old_price: Optional[float],
@@ -50,11 +43,11 @@ def format_notification(
     if historic_low:
         lines.append("🏆 Mínimo histórico")
     if old_price is None:
-        lines.append(f"Precio actual:   {_fmt(new_price, currency)}")
+        lines.append(f"Precio actual:   {fmt_price(new_price, currency)}")
     else:
         drop_pct = ((old_price - new_price) / old_price) * 100
-        lines.append(f"Precio anterior: {_fmt(old_price, currency)}")
-        lines.append(f"Precio actual:   {_fmt(new_price, currency)} (-{drop_pct:.1f}%)")
+        lines.append(f"Precio anterior: {fmt_price(old_price, currency)}")
+        lines.append(f"Precio actual:   {fmt_price(new_price, currency)} (-{drop_pct:.1f}%)")
     lines.append(f"🔗 {url}")
     return "\n".join(lines)
 

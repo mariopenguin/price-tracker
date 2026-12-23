@@ -111,3 +111,40 @@ async def test_historic_low_triggers_notification(db_session, monkeypatch):
         await scheduler._scrape_product(product.id, product.url)
     # 110→105 es bajada pero con solo 2 puntos previos no cuenta; 105→95 supera el mínimo (100)
     assert len(sent) == 1 and "Mínimo histórico" in sent[0]
+
+
+@pytest.mark.asyncio
+async def test_scrape_error_is_not_retried_and_reason_reaches_the_alert(db_session, monkeypatch):
+    from app.scrapers.base import ScrapeError
+    calls = []
+
+    def blocked(url):
+        calls.append(url)
+        raise ScrapeError("La tienda rechazó la petición (error 403)")
+
+    product, sent = await _setup(db_session, monkeypatch, blocked)
+    for _ in range(3):
+        await scheduler._scrape_product(product.id, product.url)
+    assert len(calls) == 3  # el segundo intento ya lo hace el propio lector, con el navegador
+    assert "error 403" in sent[0]
+
+
+@pytest.mark.asyncio
+async def test_currency_is_saved_and_a_change_is_not_a_drop(db_session, monkeypatch):
+    ok = lambda u: ScrapeResult(90.0, "USD", "P", None)
+    product, sent = await _setup(db_session, monkeypatch, ok, current_price=100, currency="EUR", notify_on_drop=True)
+    await scheduler._scrape_product(product.id, product.url)
+    await db_session.refresh(product)
+    assert (product.currency, float(product.current_price), sent) == ("USD", 90.0, [])
+
+
+@pytest.mark.asyncio
+async def test_same_product_is_not_checked_twice_at_once(db_session, monkeypatch):
+    product, _ = await _setup(db_session, monkeypatch, _boom)
+    assert scheduler._claim(product.id)
+    try:
+        assert await scheduler.check_product(product.id, product.url) is False
+    finally:
+        scheduler._release(product.id)
+    assert await scheduler.check_product(product.id, product.url) is True
+    assert not scheduler.is_checking(product.id)

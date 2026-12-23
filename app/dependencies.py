@@ -6,9 +6,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 from app.auth import decode_access_token
 from app.database import get_db
+from app.formatting import currency_symbol, fmt_price, time_ago
 from app.models import User
 
 templates = Jinja2Templates(directory=Path(__file__).parent / "templates")
+templates.env.filters["price"] = fmt_price
+templates.env.filters["currency_symbol"] = currency_symbol
+templates.env.filters["time_ago"] = time_ago
 
 
 async def get_current_user(

@@ -285,7 +285,7 @@ class TestProducts:
             currency="EUR",
             image_url="https://example.com/img.jpg",
         )
-        with patch("app.routers.products.scraper_for", return_value=lambda url: fake_result):
+        with patch("app.tracking.scraper_for", return_value=lambda url: fake_result):
             r = await client.post(
                 "/product/add",
                 data={"url": "https://www.amazon.es/dp/B000TEST"},

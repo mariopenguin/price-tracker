@@ -10,9 +10,10 @@ services:
       - price_tracker_data:/data
     environment:
       - SECRET_KEY=${SECRET_KEY}
-      - DATABASE_URL=${DATABASE_URL}
+      - DATABASE_URL=${DATABASE_URL:-sqlite+aiosqlite:////data/db.sqlite3}
       - TELEGRAM_BOT_TOKEN=${TELEGRAM_BOT_TOKEN}
-      - CHECK_INTERVAL_HOURS=${CHECK_INTERVAL_HOURS}
+      - CHECK_INTERVAL_HOURS=${CHECK_INTERVAL_HOURS:-1}
+      - BACKUP_KEEP=${BACKUP_KEEP:-7}
       - FIRST_ADMIN_EMAIL=${FIRST_ADMIN_EMAIL}
       - FIRST_ADMIN_PASSWORD=${FIRST_ADMIN_PASSWORD}
 volumes:

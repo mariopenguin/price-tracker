@@ -618,3 +618,39 @@ a:hover { text-decoration: underline; }
 /* Chequeos de precio fallidos en el histórico */
 .check-failed td { color: var(--warning); }
 .check-failed .fail-reason { color: var(--muted); font-size: 0.8rem; }
+
+/* ===== Comprobar ahora, mínimo histórico y productos que fallan ===== */
+button[type="submit"].btn-danger { background: var(--danger); }
+button[type="submit"].btn-danger:hover { background: var(--danger-hover); }
+.header-actions { display: flex; gap: 0.6rem; flex-wrap: wrap; align-items: center; }
+.btn-secondary { background: var(--surface2); border: 1px solid var(--border); }
+.btn-secondary:hover { background: var(--border); text-decoration: none; }
+button[type="submit"]:disabled { opacity: 0.55; cursor: default; transform: none; }
+
+/* button[type="submit"] pinta de morado todos los botones; los de la tarjeta son solo un icono */
+.card-actions { display: flex; flex-direction: column; gap: 0.35rem; }
+.card-actions button[type="submit"] {
+  background: transparent;
+  color: var(--muted);
+  font-size: 0.95rem;
+  padding: 0.3rem 0.5rem;
+  border-radius: 6px;
+}
+.card-actions button[type="submit"]:hover { color: var(--danger); background: rgba(231,76,107,0.12); }
+.card-actions .btn-check[type="submit"]:hover { color: var(--accent); background: rgba(124,106,247,0.15); }
+
+.card-meta { font-size: 0.8rem; color: var(--muted); }
+.at-lowest { color: var(--success); font-weight: 600; }
+.card-failing { color: var(--warning); font-size: 0.82rem; }
+.product-card.failing { border-color: rgba(240,165,0,0.5); }
+
+.failing-banner {
+  background: rgba(240,165,0,0.1);
+  border: 1px solid rgba(240,165,0,0.5);
+  border-radius: var(--radius);
+  padding: 0.85rem 1.1rem;
+  margin-bottom: 1.25rem;
+  font-size: 0.9rem;
+}
+.failing-banner strong { color: var(--warning); }
+.failing-banner ul { margin: 0.35rem 0 0 1.1rem; }
